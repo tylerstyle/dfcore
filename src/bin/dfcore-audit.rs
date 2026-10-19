@@ -32,7 +32,17 @@ fn main() -> Result<()> {
                 info.head.display()
             );
         }
-        _ => bail!("Usage: dfcore-audit verify [LOG] | head [LOG] | export DIR [LOG]"),
+        Some("record") => {
+            let record = audit::record_cli(&args[1..])?;
+            println!(
+                "OK: recorded seq {}, hash {}",
+                record.seq,
+                record.hash.as_deref().unwrap_or_default()
+            );
+        }
+        _ => bail!(
+            "Usage: dfcore-audit verify [LOG] | head [LOG] | export DIR [LOG] | record --tool TOOL --action ACTION --outcome ok|refused|error --details JSON [--device DEV] [--message MSG] [--tool-version VER] [--log LOG]"
+        ),
     }
     Ok(())
 }

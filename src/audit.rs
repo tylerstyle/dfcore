@@ -332,6 +332,115 @@ pub fn append(event: Event) -> Result<Record> {
     append_to(&path(), event)
 }
 
+/// Command-line interface for appending a single record to the audit log.
+/// Accepts:
+///   --tool <name>
+///   --action <name>
+///   --outcome ok|refused|error
+///   --details <json-object>
+///   [--device <path>]
+///   [--message <text>]
+///   [--tool-version <text>]
+///   [--log <path>]
+pub fn record_cli(args: &[String]) -> Result<Record> {
+    let mut tool: Option<String> = None;
+    let mut action: Option<String> = None;
+    let mut outcome_str: Option<String> = None;
+    let mut details_str: Option<String> = None;
+    let mut device: Option<String> = None;
+    let mut message: Option<String> = None;
+    let mut tool_version: String = String::new();
+    let mut log_path: Option<PathBuf> = None;
+
+    let mut i = 0;
+    while i < args.len() {
+        let arg = &args[i];
+        let (key, val) = if let Some((k, v)) = arg.split_once('=') {
+            (k, Some(v.to_string()))
+        } else {
+            (arg.as_str(), None)
+        };
+
+        let get_val = |v: Option<String>, idx: &mut usize| -> Result<String> {
+            if let Some(s) = v {
+                Ok(s)
+            } else {
+                *idx += 1;
+                args.get(*idx)
+                    .cloned()
+                    .ok_or_else(|| anyhow!("Missing value for flag {key}"))
+            }
+        };
+
+        match key {
+            "--tool" => tool = Some(get_val(val, &mut i)?),
+            "--action" => action = Some(get_val(val, &mut i)?),
+            "--outcome" => outcome_str = Some(get_val(val, &mut i)?),
+            "--details" => details_str = Some(get_val(val, &mut i)?),
+            "--device" => device = Some(get_val(val, &mut i)?),
+            "--message" => message = Some(get_val(val, &mut i)?),
+            "--tool-version" => tool_version = get_val(val, &mut i)?,
+            "--log" => log_path = Some(PathBuf::from(get_val(val, &mut i)?)),
+            other => bail!("Unknown option: {other}"),
+        }
+        i += 1;
+    }
+
+    let tool = tool.ok_or_else(|| anyhow!("--tool is required"))?;
+    let action = action.ok_or_else(|| anyhow!("--action is required"))?;
+    let outcome_str = outcome_str.ok_or_else(|| anyhow!("--outcome is required"))?;
+    let details_str = details_str.ok_or_else(|| anyhow!("--details is required"))?;
+
+    let outcome = match outcome_str.to_ascii_lowercase().as_str() {
+        "ok" => Outcome::Ok,
+        "refused" => Outcome::Refused,
+        "error" => Outcome::Error,
+        other => bail!("Invalid outcome '{other}'; must be 'ok', 'refused', or 'error'"),
+    };
+
+    let details_val: Value =
+        serde_json::from_str(&details_str).context("Failed to parse --details as JSON")?;
+    let details_map = match details_val {
+        Value::Object(map) => map,
+        _ => bail!("--details must be a JSON object (got {})", details_val),
+    };
+
+    let device_identity = if let Some(ref dev_str) = device {
+        let dev_path = Path::new(dev_str);
+        let dev_num = crate::sysfs::dev_num_of_path(dev_path);
+        let id = if let Ok(flat) = crate::lsblk::scan() {
+            crate::lsblk::lookup(&flat, dev_str, dev_num)
+                .first()
+                .map(|f| f.device.identity())
+        } else {
+            None
+        };
+        Some(id.unwrap_or_else(|| {
+            let kernel_name = dev_path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or(dev_str)
+                .to_string();
+            DeviceIdentity {
+                path: dev_str.clone(),
+                kernel_name,
+                ..Default::default()
+            }
+        }))
+    } else {
+        None
+    };
+
+    let mut event = Event::new(&tool, &tool_version, &action);
+    event.outcome = outcome;
+    event.message = message;
+    event.device = device_identity;
+    event.details = details_map;
+
+    let target_log = log_path.unwrap_or_else(path);
+    append_to(&target_log, event)
+}
+
 /// Whether an append to `log` is mirrored into the systemd journal, given the
 /// values of `DFNIX_AUDIT_LOG` and `DFNIX_AUDIT_JOURNAL`.
 ///
@@ -957,5 +1066,139 @@ mod tests {
             0
         );
         assert!(verify_str("\n").is_err());
+    }
+
+    #[test]
+    fn test_record_cli_success_and_chain() {
+        let log = temp_log("record_cli_success");
+        let log_str = log.to_str().unwrap();
+
+        let args1 = vec![
+            "--tool".into(),
+            "xways".into(),
+            "--action".into(),
+            "launch".into(),
+            "--outcome".into(),
+            "ok".into(),
+            "--details".into(),
+            r#"{"sha256":"abcdef123456"}"#.into(),
+            "--message".into(),
+            "started xways".into(),
+            "--tool-version".into(),
+            "21.1".into(),
+            "--device".into(),
+            "/dev/sda".into(),
+            "--log".into(),
+            log_str.into(),
+        ];
+        let r1 = record_cli(&args1).expect("record_cli failed");
+        assert_eq!(r1.seq, 0);
+        assert_eq!(r1.tool, "xways");
+        assert_eq!(r1.action, "launch");
+        assert_eq!(r1.outcome, Outcome::Ok);
+        assert_eq!(r1.tool_version, "21.1");
+        assert_eq!(r1.message.as_deref(), Some("started xways"));
+        assert_eq!(r1.details["sha256"], "abcdef123456");
+        assert!(r1.device.is_some());
+        assert_eq!(r1.prev, GENESIS);
+
+        // Record a second event with --flag=value syntax and case-insensitive outcome
+        let args2 = vec![
+            "--tool=xways".into(),
+            "--action=launch".into(),
+            "--outcome=REFUSED".into(),
+            r#"--details={"reason":"bad_path"}"#.into(),
+            format!("--log={log_str}"),
+        ];
+        let r2 = record_cli(&args2).expect("second record_cli failed");
+        assert_eq!(r2.seq, 1);
+        assert_eq!(r2.outcome, Outcome::Refused);
+        assert_eq!(r2.prev, r1.hash.unwrap());
+
+        // Verify the chain
+        let state = verify(&log).expect("log verify failed");
+        assert_eq!(state.records, 2);
+        assert_eq!(state.head, r2.hash.unwrap());
+
+        let _ = std::fs::remove_dir_all(log.parent().unwrap());
+    }
+
+    #[test]
+    fn test_record_cli_validation() {
+        let log = temp_log("record_cli_validation");
+        let log_str = log.to_str().unwrap();
+
+        // Missing required flags
+        assert!(record_cli(&["--action".into(), "launch".into()]).is_err());
+        assert!(record_cli(&["--tool".into(), "xways".into()]).is_err());
+        assert!(record_cli(&[
+            "--tool".into(),
+            "xways".into(),
+            "--action".into(),
+            "launch".into(),
+            "--details".into(),
+            "{}".into(),
+        ])
+        .is_err()); // missing --outcome
+
+        // Invalid outcome
+        assert!(record_cli(&[
+            "--tool".into(),
+            "xways".into(),
+            "--action".into(),
+            "launch".into(),
+            "--outcome".into(),
+            "invalid_outcome".into(),
+            "--details".into(),
+            "{}".into(),
+            "--log".into(),
+            log_str.into(),
+        ])
+        .is_err());
+
+        // Details not valid JSON
+        assert!(record_cli(&[
+            "--tool".into(),
+            "xways".into(),
+            "--action".into(),
+            "launch".into(),
+            "--outcome".into(),
+            "ok".into(),
+            "--details".into(),
+            "not-json".into(),
+            "--log".into(),
+            log_str.into(),
+        ])
+        .is_err());
+
+        // Details valid JSON but not an object (array or primitive)
+        assert!(record_cli(&[
+            "--tool".into(),
+            "xways".into(),
+            "--action".into(),
+            "launch".into(),
+            "--outcome".into(),
+            "ok".into(),
+            "--details".into(),
+            "[1, 2, 3]".into(),
+            "--log".into(),
+            log_str.into(),
+        ])
+        .is_err());
+        assert!(record_cli(&[
+            "--tool".into(),
+            "xways".into(),
+            "--action".into(),
+            "launch".into(),
+            "--outcome".into(),
+            "ok".into(),
+            "--details".into(),
+            "\"string\"".into(),
+            "--log".into(),
+            log_str.into(),
+        ])
+        .is_err());
+
+        let _ = std::fs::remove_dir_all(log.parent().unwrap());
     }
 }
