@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.2.1
+
+Dependency updates only; no change in behaviour or API.
+
+- serde_json 1.0.157 (RUSTSEC-2026-0649, RUSTSEC-2026-0650), and the other
+  semver-compatible updates in `Cargo.lock` (anyhow, itoa, libc, memchr, syn,
+  unicode-ident).
+- `flake.lock`: nixpkgs and flake-utils updated.
+- Not taken: sha2 0.11 (a new major version; planned for a later release).
+
 ## 0.2.0
 
 ### Breaking
