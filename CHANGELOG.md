@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.2
+
+A dependency update; no change in behaviour or API.
+
+- sha2 0.11 (digest 0.11, hybrid-array instead of generic-array). The hashes
+  are the same: `audit::record_hash` and the manifest SHA-256 helpers now have
+  known-answer tests whose expected values come from `sha256sum` and the
+  FIPS 180 "abc" vector, and they passed with sha2 0.10 before the change.
+
 ## 0.2.1
 
 Dependency updates only; no change in behaviour or API.

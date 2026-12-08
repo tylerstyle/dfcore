@@ -184,10 +184,11 @@ pub fn record_hash(record: &Value) -> Result<String> {
         .ok_or_else(|| anyhow!("audit record is not a JSON object"))?
         .clone();
     body.remove("hash");
-    Ok(format!(
-        "{:x}",
-        Sha256::digest(canonical(&Value::Object(body)).as_bytes())
-    ))
+    // The digest type has no `LowerHex` since sha2 0.11: format byte by byte.
+    Ok(Sha256::digest(canonical(&Value::Object(body)).as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -675,6 +676,19 @@ mod tests {
         assert_eq!(
             canonical(&a),
             r#"{"a":{"x":"é","y":[1,{"c":3,"d":2}]},"b":1}"#
+        );
+    }
+
+    /// Known answer: the expected value is `sha256sum` of the canonical text,
+    /// so a change of the hash crate cannot silently change the chain.
+    #[test]
+    fn record_hash_matches_sha256sum_of_the_canonical_text() {
+        let record: Value =
+            serde_json::from_str(r#"{"hash":"ignored","b":1,"a":{"y":[1,{"d":2,"c":3}],"x":"é"}}"#)
+                .unwrap();
+        assert_eq!(
+            record_hash(&record).unwrap(),
+            "eeed2446d8b7ba892a30738ea690c497741c998358da68a83bf9195c888fbc1f"
         );
     }
 

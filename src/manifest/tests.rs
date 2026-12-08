@@ -591,3 +591,15 @@ fn out_of_scope_items_can_be_counted_without_names() {
     assert_eq!(items.lines().count(), 1);
     assert!(verify(&dir).unwrap().ok());
 }
+
+/// Known answers (FIPS 180-2 "abc"): in memory and streamed from a file.
+#[test]
+fn sha256_helpers_match_the_standard_test_vector() {
+    const ABC: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+    assert_eq!(sha256_hex(b"abc"), ABC);
+    let (dir, _) = scratch("sha256_vector");
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("abc");
+    std::fs::write(&file, b"abc").unwrap();
+    assert_eq!(sha256_file(&file).unwrap(), ABC);
+}
